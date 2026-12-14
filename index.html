@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>鏡頭畸變模型 Lens Distortion Model</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0f141b;color:#e8eef5}
+header{padding:20px 16px 8px;max-width:1080px;margin:auto}h1{margin:0;font-size:clamp(24px,5vw,40px)}h1 span{color:#ffb454;font-size:.55em;display:block;letter-spacing:.08em}
+.sub{color:#a9b8c7;line-height:1.6}main{max-width:1080px;margin:auto;padding:12px 16px 28px;display:grid;gap:14px}
+@media(min-width:860px){main{grid-template-columns:1.55fr 1fr}}
+.card{background:#182130;border:1px solid #2a3a4f;border-radius:16px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+canvas{width:100%;height:auto;display:block;background:#0a0f16;border-radius:12px;touch-action:none}
+label{display:flex;justify-content:space-between;font-size:14px;margin:12px 0 4px;color:#cfe0ef}label output{color:#ffb454;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:#ffb454}select,button{font:inherit;border-radius:10px;border:1px solid #3a506c;background:#223149;color:#fff;padding:9px 12px}
+button{cursor:pointer;background:#b86a12;border-color:#d98a2b;font-weight:700}button.alt{background:#223149}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.metrics{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.metric{background:#101927;border-radius:10px;padding:10px}.metric b{display:block;font-size:20px;color:#7ee2a8}.metric span{font-size:12px;color:#9db0c3}
+code{color:#ffd28a}.formula{background:#101927;padding:12px;border-radius:10px;line-height:1.7;overflow:auto}
+footer{max-width:1080px;margin:auto;padding:0 16px 28px;color:#8fa2b5;font-size:13px;line-height:1.7}
+</style></head><body>
+<header><h1>鏡頭畸變模型 <span>LENS DISTORTION MODEL · BROWN–CONRADY</span></h1>
+<p class="sub">調整徑向係數 k₁、k₂、k₃ 與切向係數 p₁、p₂，觀察校正格線如何彎曲；再以迭代逆映射把畸變格線校正回來，並用最小平方法從合成觀測點擬合係數。</p></header>
+<main>
+<section class="card">
+<canvas id="cv" width="720" height="540" aria-label="畸變格線畫布"></canvas>
+<div class="row">
+<select id="preset" aria-label="預設"><option value="barrel">桶形畸變 Barrel</option><option value="pincushion">枕形畸變 Pincushion</option><option value="mustache">鬍鬚畸變 Mustache</option><option value="tangential">切向偏移 Tangential</option><option value="none">無畸變 None</option></select>
+<select id="mode" aria-label="顯示模式"><option value="both">畸變 + 校正後</option><option value="distorted">僅畸變</option><option value="undistorted">僅校正後</option></select>
+<button id="fitBtn" type="button">擬合校正格線</button>
+<button id="resetBtn" class="alt" type="button">重設</button>
+</div>
+<div class="metrics">
+<div class="metric"><b id="mCorner">—</b><span>角落位移（正規化座標）</span></div>
+<div class="metric"><b id="mRms">—</b><span>逆映射往返 RMS 誤差</span></div>
+<div class="metric"><b id="mFit">—</b><span>擬合結果 k₁ / k₂</span></div>
+<div class="metric"><b id="mType">—</b><span>畸變型態判讀</span></div>
+</div>
+<p id="fitMsg" class="sub" role="status"></p>
+</section>
+<section class="card">
+<h2>係數控制</h2>
+<div id="sliders"></div>
+<div class="formula">
+<b>Brown–Conrady 模型</b><br>
+<code>r² = x² + y²</code><br>
+<code>L(r)=1+k₁r²+k₂r⁴+k₃r⁶</code><br>
+<code>x<sub>d</sub>=x·L+2p₁xy+p₂(r²+2x²)</code><br>
+<code>y<sub>d</sub>=y·L+p₁(r²+2y²)+2p₂xy</code><br>
+<span class="sub">逆映射沒有封閉解：本頁以牛頓迭代（數值 Jacobian）求解 distort(x)=x<sub>d</sub>，通常數次內收斂到 10⁻⁹ 量級以下。擬合則對 k₁、k₂ 做線性最小平方法（合成觀測含微小雜訊）。</span>
+</div>
+<p class="sub">判讀：k₁ &lt; 0 偏桶形（邊緣向內擠）、k₁ &gt; 0 偏枕形（邊緣向外拉）；k₂ 與 k₁ 反號時容易出現鬍鬚畸變。p₁、p₂ 來自鏡片與感光元件未完全平行。</p>
+</section>
+</main>
+<footer>免責聲明：非營利教育用途，教學示意，合成示範場景。本頁所有格線與觀測點均為程式合成，不代表任何真實鏡頭的校正結果；實際校正需以棋盤格影像與專業工具進行。</footer>
+<script>
+(function(){
+"use strict";
+function distortPoint(x,y,c){
+  c=c||{};var k1=c.k1||0,k2=c.k2||0,k3=c.k3||0,p1=c.p1||0,p2=c.p2||0;
+  var r2=x*x+y*y, radial=1+k1*r2+k2*r2*r2+k3*r2*r2*r2;
+  return {x:x*radial+2*p1*x*y+p2*(r2+2*x*x),
+          y:y*radial+p1*(r2+2*y*y)+2*p2*x*y};
+}
+function undistortPoint(xd,yd,c,iterations){
+  // Newton iteration with numeric Jacobian (robust where fixed-point stalls)
+  var n=(iterations==null?30:iterations), x=xd, y=yd, i, d, h=1e-6;
+  for(i=0;i<n;i++){ d=distortPoint(x,y,c);
+    var ex=xd-d.x, ey=yd-d.y;
+    if(Math.abs(ex)<1e-13&&Math.abs(ey)<1e-13)break;
+    var dx=distortPoint(x+h,y,c), dy=distortPoint(x,y+h,c);
+    var j00=(dx.x-d.x)/h, j10=(dx.y-d.y)/h, j01=(dy.x-d.x)/h, j11=(dy.y-d.y)/h;
+    var det=j00*j11-j01*j10;
+    if(Math.abs(det)<1e-12){ x+=ex; y+=ey; continue; }
+    x+=( j11*ex-j01*ey)/det;
+    y+=(-j10*ex+j00*ey)/det;
+  }
+  return {x:x,y:y};
+}
+function gridPoints(n,extent){
+  n=n||9; extent=(extent==null?0.9:extent); var pts=[],i,j;
+  for(i=0;i<n;i++)for(j=0;j<n;j++)
+    pts.push({x:-extent+2*extent*i/(n-1),y:-extent+2*extent*j/(n-1)});
+  return pts;
+}
+function roundTripRms(c,pts){
+  pts=pts||gridPoints(9,0.9); var s=0,i,d,u;
+  for(i=0;i<pts.length;i++){ d=distortPoint(pts[i].x,pts[i].y,c);
+    u=undistortPoint(d.x,d.y,c);
+    s+=(u.x-pts[i].x)*(u.x-pts[i].x)+(u.y-pts[i].y)*(u.y-pts[i].y); }
+  return Math.sqrt(s/pts.length);
+}
+// Fit k1,k2 by linear least squares from {ideal,observed} pairs (tangential assumed 0)
+function fitRadial(pairs){
+  var a11=0,a12=0,a22=0,b1=0,b2=0,i,p,r2;
+  function add(coord,obs,r2v){ var u=coord*r2v, v=coord*r2v*r2v, rhs=obs-coord;
+    a11+=u*u;a12+=u*v;a22+=v*v;b1+=u*rhs;b2+=v*rhs; }
+  for(i=0;i<pairs.length;i++){ p=pairs[i]; r2=p.ideal.x*p.ideal.x+p.ideal.y*p.ideal.y;
+    add(p.ideal.x,p.observed.x,r2); add(p.ideal.y,p.observed.y,r2); }
+  var det=a11*a22-a12*a12;
+  if(Math.abs(det)<1e-18) return {k1:0,k2:0};
+  return {k1:(b1*a22-b2*a12)/det, k2:(a11*b2-a12*b1)/det};
+}
+function classify(c){
+  if(!c||(Math.abs(c.k1||0)<1e-9&&Math.abs(c.k2||0)<1e-9&&Math.abs(c.k3||0)<1e-9))return "無徑向畸變";
+  if((c.k1||0)*(c.k2||0)<0&&Math.abs(c.k2||0)>Math.abs(c.k1||0)*0.8)return "鬍鬚畸變";
+  return (c.k1||0)<0?"桶形畸變":"枕形畸變";
+}
+var PRESETS={
+  barrel:{k1:-0.35,k2:0.12,k3:0,p1:0,p2:0},
+  pincushion:{k1:0.28,k2:-0.06,k3:0,p1:0,p2:0},
+  mustache:{k1:-0.30,k2:0.28,k3:-0.08,p1:0,p2:0},
+  tangential:{k1:-0.15,k2:0.03,k3:0,p1:0.035,p2:-0.025},
+  none:{k1:0,k2:0,k3:0,p1:0,p2:0}
+};
+var state={coeffs:Object.assign({},PRESETS.barrel),mode:"both",fit:null};
+// deterministic pseudo-noise for synthetic observations
+function noise(i){ var v=Math.sin(i*127.1+311.7)*43758.5453; return (v-Math.floor(v)-0.5)*0.002; }
+function syntheticPairs(c){
+  return gridPoints(9,0.9).map(function(p,i){ var d=distortPoint(p.x,p.y,{k1:c.k1,k2:c.k2,k3:0,p1:0,p2:0});
+    return {ideal:p,observed:{x:d.x+noise(i),y:d.y+noise(i+100)}}; });
+}
+
+var cv=document.getElementById("cv"),ctx=cv&&cv.getContext?cv.getContext("2d"):null;
+var DEFS=[["k1","k₁ 徑向一階",-0.8,0.8,0.005],["k2","k₂ 徑向二階",-0.8,0.8,0.005],
+["k3","k₃ 徑向三階",-0.6,0.6,0.005],["p1","p₁ 切向",-0.08,0.08,0.001],["p2","p₂ 切向",-0.08,0.08,0.001]];
+var wrap=document.getElementById("sliders"),inputs={};
+DEFS.forEach(function(d){
+  var lab=document.createElement("label");lab.innerHTML="<span>"+d[1]+"</span>";
+  var out=document.createElement("output");lab.appendChild(out);
+  var inp=document.createElement("input");inp.type="range";inp.min=d[2];inp.max=d[3];inp.step=d[4];
+  inp.id="s-"+d[0];inp.setAttribute("aria-label",d[1]);
+  inp.addEventListener("input",function(){state.coeffs[d[0]]=parseFloat(inp.value);sync();});
+  wrap.appendChild(lab);wrap.appendChild(inp);inputs[d[0]]={inp:inp,out:out};
+});
+function toPx(p,W,H){var s=Math.min(W,H)*0.42;return [W/2+p.x*s,H/2+p.y*s];}
+function drawGrid(transform,color,width){
+  var W=cv.width,H=cv.height,N=10,steps=60,i,j,t,p,q;
+  ctx.strokeStyle=color;ctx.lineWidth=width;
+  for(i=0;i<=N;i++){ctx.beginPath();
+    for(j=0;j<=steps;j++){t=-0.95+1.9*j/steps;p=transform(-0.95+1.9*i/N,t);q=toPx(p,W,H);
+      if(j===0)ctx.moveTo(q[0],q[1]);else ctx.lineTo(q[0],q[1]);}ctx.stroke();
+    ctx.beginPath();
+    for(j=0;j<=steps;j++){t=-0.95+1.9*j/steps;p=transform(t,-0.95+1.9*i/N);q=toPx(p,W,H);
+      if(j===0)ctx.moveTo(q[0],q[1]);else ctx.lineTo(q[0],q[1]);}ctx.stroke();}
+}
+function draw(){
+  if(!ctx)return;var W=cv.width,H=cv.height,c=state.coeffs;
+  ctx.clearRect(0,0,W,H);
+  var g=ctx.createRadialGradient(W/2,H/2,40,W/2,H/2,W*0.7);
+  g.addColorStop(0,"#16233a");g.addColorStop(1,"#070b12");ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+  // ideal reference
+  drawGrid(function(x,y){return{x:x,y:y};},"rgba(140,170,200,0.28)",1);
+  if(state.mode!=="undistorted")
+    drawGrid(function(x,y){return distortPoint(x,y,c);},"#ffb454",2);
+  if(state.mode!=="distorted")
+    drawGrid(function(x,y){var d=distortPoint(x,y,c);return undistortPoint(d.x,d.y,c);},"#7ee2a8",1.4);
+  // calibration dots (distorted observations)
+  ctx.fillStyle="#ff6b8a";
+  gridPoints(7,0.85).forEach(function(p){var q=toPx(distortPoint(p.x,p.y,c),W,H);
+    ctx.beginPath();ctx.arc(q[0],q[1],4,0,6.2832);ctx.fill();});
+  ctx.fillStyle="#dbe8f5";ctx.font="15px system-ui";
+  ctx.fillText("灰藍：理想格線　橘：畸變後　綠：逆映射校正後　粉：校正觀測點",16,26);
+}
+function sync(){
+  DEFS.forEach(function(d){inputs[d[0]].inp.value=state.coeffs[d[0]];
+    inputs[d[0]].out.textContent=Number(state.coeffs[d[0]]).toFixed(3);});
+  var c=state.coeffs,corner=distortPoint(0.9,0.9,c);
+  document.getElementById("mCorner").textContent=
+    Math.hypot(corner.x-0.9,corner.y-0.9).toFixed(4);
+  document.getElementById("mRms").textContent=roundTripRms(c).toExponential(2);
+  document.getElementById("mType").textContent=classify(c);
+  draw();
+}
+document.getElementById("preset").addEventListener("change",function(e){
+  state.coeffs=Object.assign({},PRESETS[e.target.value]);sync();});
+document.getElementById("mode").addEventListener("change",function(e){state.mode=e.target.value;draw();});
+document.getElementById("resetBtn").addEventListener("click",function(){
+  state.coeffs=Object.assign({},PRESETS.barrel);
+  document.getElementById("preset").value="barrel";sync();});
+document.getElementById("fitBtn").addEventListener("click",function(){
+  var pairs=syntheticPairs(state.coeffs),f=fitRadial(pairs);state.fit=f;
+  document.getElementById("mFit").textContent=f.k1.toFixed(3)+" / "+f.k2.toFixed(3);
+  document.getElementById("fitMsg").textContent=
+    "已由 "+pairs.length+" 個合成觀測點（徑向模型、含 ±0.001 雜訊）擬合：k₁="+f.k1.toFixed(4)+
+    "、k₂="+f.k2.toFixed(4)+"（目前設定 k₁="+state.coeffs.k1.toFixed(3)+"、k₂="+state.coeffs.k2.toFixed(3)+"）。";
+});
+window.__app={distortPoint:distortPoint,undistortPoint:undistortPoint,gridPoints:gridPoints,
+  roundTripRms:roundTripRms,fitRadial:fitRadial,classify:classify,syntheticPairs:syntheticPairs,
+  PRESETS:PRESETS,state:state};
+sync();
+})();
+</script></body></html>
